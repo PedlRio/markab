@@ -7,6 +7,7 @@ import {
   FilePlus,
   Files,
   FolderPlus,
+  PenTool,
   Pencil,
   RefreshCw,
   Search,
@@ -15,6 +16,7 @@ import {
   Vault,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { drawingSearchText } from '@/lib/drawing'
 import type { Folder, Note } from '@/lib/types'
 import { useNotes } from '@/store/notes'
 import { useUi } from '@/store/ui'
@@ -23,6 +25,8 @@ import { ClickableIcon, useMenu, type MenuEntry } from './ui'
 const NOTE_MIME = 'application/x-markab-note'
 const acceptsNote = (e: DragEvent) => e.dataTransfer.types.includes(NOTE_MIME)
 const noteTitle = (n: Note) => n.title.trim() || 'Untitled'
+/** What search looks in: a drawing's text elements, not its compressed scene data. */
+const searchText = (n: Note) => (n.kind === 'drawing' ? drawingSearchText(n.content) : n.content)
 
 type SortOrder = 'name-asc' | 'name-desc' | 'modified-desc' | 'modified-asc' | 'created-desc' | 'created-asc'
 const SORT_KEY = 'markab:sort'
@@ -144,6 +148,11 @@ function FileExplorer() {
     if (folderId) setExpanded((prev) => new Set(prev).add(folderId))
   }
 
+  const newDrawing = (folderId: string | null) => {
+    useNotes.getState().createDrawing(folderId)
+    if (folderId) setExpanded((prev) => new Set(prev).add(folderId))
+  }
+
   const changeSort = (order: SortOrder) => {
     setSort(order)
     try {
@@ -222,6 +231,7 @@ function FileExplorer() {
     const open = expanded.has(folder.id)
     const items: MenuEntry[] = [
       { label: 'New note', icon: FilePlus, onSelect: () => newNote(folder.id) },
+      { label: 'New drawing', icon: PenTool, onSelect: () => newDrawing(folder.id) },
       { label: 'New folder', icon: FolderPlus, onSelect: () => newFolder(folder.id) },
       'separator',
       { label: 'Rename', icon: Pencil, onSelect: () => setRenaming(folder.id) },
@@ -304,6 +314,7 @@ function FileExplorer() {
         onContextMenu={(e) =>
           menu.open(e, [
             { label: 'New note', icon: FilePlus, onSelect: () => newNote(null) },
+            { label: 'New drawing', icon: PenTool, onSelect: () => newDrawing(null) },
             { label: 'New folder', icon: FolderPlus, onSelect: () => newFolder(null) },
           ])
         }
@@ -342,7 +353,7 @@ function SearchPane() {
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
   const results = q
-    ? notes.filter((n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q))
+    ? notes.filter((n) => n.title.toLowerCase().includes(q) || searchText(n).toLowerCase().includes(q))
     : []
 
   return (
@@ -376,8 +387,8 @@ function SearchPane() {
             <div data-testid="note-row" className="truncate text-[13px] text-(--text-normal)">
               {noteTitle(n)}
             </div>
-            {snippet(n.content, q) && (
-              <div className="mt-0.5 line-clamp-2 text-xs text-(--text-muted)">{snippet(n.content, q)}</div>
+            {snippet(searchText(n), q) && (
+              <div className="mt-0.5 line-clamp-2 text-xs text-(--text-muted)">{snippet(searchText(n), q)}</div>
             )}
           </button>
         ))}

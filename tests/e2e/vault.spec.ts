@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test'
-import { cm, expect, openNewTab, reveal, test } from './fixtures'
+import { type DrawingScene, emptyScene, type ParsedDrawing, parseDrawing, serializeDrawing } from '../../src/lib/drawing'
+import { parseNoteFile } from '../../src/lib/vault'
+import { cm, expect, openNewTab, reveal, storedNotes, test } from './fixtures'
 
 /**
  * Real vault sync in Chromium. The vault is a folder in the browser's Origin Private File
@@ -47,9 +49,14 @@ const readVault = (page: Page) =>
       for await (const entry of dir.values()) {
         const path = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.kind === 'directory') await walk(entry as FileSystemDirectoryHandle, path)
-        else {
-          const file = await (entry as FileSystemFileHandle).getFile()
-          out[path] = /\.(png|jpe?g|gif|webp)$/i.test(entry.name) ? `<${file.size} bytes>` : await file.text()
+        else if (!entry.name.endsWith('.crswap')) {
+          // The app may be writing while we look: skip a file that vanishes mid-walk (it shows next poll).
+          try {
+            const file = await (entry as FileSystemFileHandle).getFile()
+            out[path] = /\.(png|jpe?g|gif|webp)$/i.test(entry.name) ? `<${file.size} bytes>` : await file.text()
+          } catch {
+            // gone
+          }
         }
       }
     }
@@ -232,4 +239,160 @@ test('without a vault, a pasted image is kept inside the note', async ({ context
   await pasteImage(page)
   await page.getByLabel('Note title').click()
   await expect(cm(page).locator('img.mk-image')).toHaveAttribute('src', /^data:image\/png/)
+})
+
+const textElement = (id: string, text: string, y: number) => ({
+  id,
+  type: 'text',
+  version: 1,
+  versionNonce: 1,
+  x: 0,
+  y,
+  width: 200,
+  height: 25,
+  text,
+  originalText: text,
+  fontSize: 20,
+  fontFamily: 5,
+  textAlign: 'left',
+  verticalAlign: 'top',
+})
+
+test('drawings sync as .excalidraw.md in the plugin folder, merging edits from both sides', async ({ context, extensionId, errors }) => {
+  const page = await openNewTab(context, extensionId)
+  await setupVault(page, {
+    ...VAULT,
+    '.obsidian/plugins/obsidian-excalidraw-plugin/data.json': JSON.stringify({ folder: 'Sketches/Boards' }),
+  })
+  await page.reload()
+  await reveal(page)
+  await expect.poll(async () => (await storedNotes(page)).length).toBe(2) // the vault's notes are in
+
+  // A new drawing goes to the plugin's folder, as "<name>.excalidraw.md".
+  await page.getByRole('button', { name: 'New drawing' }).first().click()
+  const canvas = page.locator('[data-testid="whiteboard"] canvas.interactive')
+  await expect(canvas).toBeVisible()
+  const write = async (text: string, dy: number) => {
+    const box = (await canvas.boundingBox())!
+    await page.locator('label:has([data-testid="toolbar-text"])').click()
+    await page.mouse.click(box.x + box.width / 2, box.y + 150 + dy)
+    await page.keyboard.type(text)
+    await page.keyboard.press('Escape')
+  }
+  await write('from Markab', 0)
+  const pathOf = async () =>
+    Object.keys(await readVault(page)).find((p) => p.endsWith('.excalidraw.md')) ?? ''
+  await expect.poll(pathOf).toMatch(/^Sketches\/Boards\/Drawing \d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}\.excalidraw\.md$/)
+  const path = await pathOf()
+  await expect.poll(async () => (await readVault(page))[path]).toContain('from Markab ^')
+  expect((await readVault(page))[path]!.startsWith('---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n')).toBe(true)
+
+  // Obsidian adds a text while the drawing is open in Markab.
+  const edit = (text: string, change: (scene: DrawingScene) => void) => {
+    const { frontmatter, body } = parseNoteFile(text)
+    const parsed = parseDrawing(body)!
+    change(parsed.scene)
+    return frontmatter + serializeDrawing(parsed.scene, parsed)
+  }
+  await obsidianWrite(
+    page,
+    path,
+    edit((await readVault(page))[path]!, (scene) => scene.elements.push(textElement('obsidian1', 'from Obsidian', 400))),
+  )
+  await returnToTab(page)
+  await expect.poll(async () => (await storedNotes(page)).some((n) => n.content.includes('from Obsidian ^'))).toBe(true)
+
+  // Markab keeps drawing: the file ends up with both sides' texts.
+  await page.waitForTimeout(300)
+  await write('second from Markab', 80)
+  await expect
+    .poll(async () => {
+      const file = (await readVault(page))[path] ?? ''
+      return ['from Markab ^', 'from Obsidian ^', 'second from Markab ^'].filter((t) => file.includes(t)).length
+    })
+    .toBe(3)
+
+  // Obsidian deletes its text (no tombstone left): Markab doesn't bring it back.
+  await page.waitForTimeout(1600)
+  await obsidianWrite(
+    page,
+    path,
+    edit((await readVault(page))[path]!, (scene) => {
+      scene.elements = scene.elements.filter((e) => e.id !== 'obsidian1')
+    }),
+  )
+  await returnToTab(page)
+  await expect.poll(async () => (await storedNotes(page)).some((n) => n.content.includes('from Obsidian ^'))).toBe(false)
+  await write('third', 160)
+  await expect.poll(async () => (await readVault(page))[path] ?? '').toContain('third ^')
+  const final = (await readVault(page))[path]!
+  expect(final).not.toContain('from Obsidian ^')
+  expect(final).toContain('second from Markab ^')
+
+  // The rest of the vault is untouched, and nothing else was created.
+  const files = await readVault(page)
+  expect(Object.keys(files).sort()).toEqual([...Object.keys(VAULT), '.obsidian/plugins/obsidian-excalidraw-plugin/data.json', path].sort())
+  expect(errors).toEqual([])
+})
+
+const RED_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+
+/** A drawing file as the Obsidian plugin writes it, with an image from the vault and a linked rectangle. */
+function boardFile(): string {
+  const scene: DrawingScene = {
+    ...emptyScene(),
+    elements: [
+      { id: 'img1', type: 'image', version: 1, versionNonce: 1, x: 0, y: 0, width: 200, height: 200, fileId: 'fRed', status: 'saved', scale: [1, 1], strokeColor: 'transparent', backgroundColor: 'transparent' },
+      { id: 'box1', type: 'rectangle', version: 1, versionNonce: 1, x: 300, y: 0, width: 120, height: 80, link: '[[Welcome]]', backgroundColor: '#228be6', fillStyle: 'solid' },
+    ],
+    appState: { viewBackgroundColor: '#ffffff', scrollX: 100, scrollY: 100, zoom: { value: 1 } },
+  }
+  const frame: ParsedDrawing = { scene, header: '', commented: false, sections: [], compressed: true, embedded: new Map([['fRed', '[[Assets/red.png]]']]) }
+  return '---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n' + serializeDrawing(scene, frame)
+}
+
+test('drawings show images from the vault, save pasted images there, and open [[links]]', async ({ context, extensionId, errors }) => {
+  const page = await openNewTab(context, extensionId)
+  await setupVault(page, { ...VAULT, 'Assets/red.png': `base64:${RED_PNG_B64}`, 'Board.excalidraw.md': boardFile() })
+  await page.reload()
+  await reveal(page)
+  await page.getByTestId('note-row').filter({ hasText: 'Board' }).click()
+  const canvas = page.locator('[data-testid="whiteboard"] canvas.interactive')
+  await expect(canvas).toBeVisible()
+
+  // The image came from the vault: the static canvas is red-tinted where it sits (scene 0..200 at
+  // scroll 100), where a missing image would be Excalidraw's grey placeholder.
+  const pixel = (x: number, y: number) =>
+    page.locator('[data-testid="whiteboard"] canvas.static').evaluate(
+      (c: HTMLCanvasElement, [x, y]) => {
+        const dpr = window.devicePixelRatio
+        return [...c.getContext('2d')!.getImageData(x! * dpr, y! * dpr, 1, 1).data]
+      },
+      [x, y],
+    )
+  await expect.poll(async () => {
+    const [r, g, b] = await pixel(200, 200)
+    return r! > 200 && r! - g! > 80 && r! - b! > 80
+  }).toBe(true)
+
+  // Paste an image: saved as an attachment like Obsidian's, listed in Embedded Files, not in the JSON.
+  await canvas.click({ position: { x: 600, y: 400 } })
+  await page.evaluate((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const data = new DataTransfer()
+    data.items.add(new File([bytes], 'image.png', { type: 'image/png' }))
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  }, RED_PNG_B64)
+  await expect
+    .poll(async () => Object.keys(await readVault(page)).filter((p) => /^Pasted image \d{14}\.png$/.test(p)))
+    .toHaveLength(1)
+  await expect.poll(async () => (await readVault(page))['Board.excalidraw.md'] ?? '').toMatch(/## Embedded Files\nfRed: \[\[Assets\/red\.png\]\]\n\n[\w-]+: \[\[Pasted image \d{14}\.png\]\]\n/)
+  const { body } = parseNoteFile((await readVault(page))['Board.excalidraw.md']!)
+  expect(parseDrawing(body)!.scene.files).toEqual({})
+
+  // A [[link]] on an element opens that note (view mode: a click follows links).
+  await page.keyboard.press('Alt+r')
+  await canvas.click({ position: { x: 100 + 300 + 60, y: 100 + 40 } })
+  await expect(cm(page)).toContainText('Hello from Obsidian')
+  expect(errors).toEqual([])
 })

@@ -459,3 +459,21 @@
 .mk-theme .cm-embed {
   color: var(--text-muted);
 }
+
+/* ─── Embedded drawings (![[Board.excalidraw]]) ─────────────── */
+.mk-theme .mk-drawing-embed {
+  cursor: pointer;
+}
+.mk-theme .mk-drawing-embed.is-loading {
+  color: var(--text-faint);
+  font-size: 0.9em;
+}
+.mk-theme .mk-drawing-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.mk-theme .mk-drawing-embed:hover .mk-drawing-svg {
+  outline: 1px solid var(--background-modifier-border);
+}

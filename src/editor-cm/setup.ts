@@ -9,7 +9,7 @@ import { GFM } from '@lezer/markdown'
 import { compressImageFile } from '@/lib/image'
 import { obsidianFolding } from './folding'
 import { livePreview } from './livePreview'
-import { attachmentResolver, type AttachmentResolver } from './widgets'
+import { attachmentResolver, type AttachmentResolver, drawingEmbeds, type DrawingEmbeds } from './widgets'
 import { Highlight, WikiLink } from './syntax'
 
 /** Code-block colours, read from the same `--code-*` variables Obsidian themes define. */
@@ -172,6 +172,7 @@ export function buildCmExtensions(opts: {
   links: LinkHandlers
   livePreview: boolean
   attachments?: AttachmentHandlers
+  drawings?: DrawingEmbeds
 }): Extension[] {
   return [
     history(),
@@ -191,6 +192,7 @@ export function buildCmExtensions(opts: {
     linkClicks(opts.links),
     imageInput(opts.attachments),
     ...(opts.attachments ? [attachmentResolver.of(opts.attachments.resolve)] : []),
+    ...(opts.drawings ? [drawingEmbeds.of(opts.drawings)] : []),
     EditorView.contentAttributes.of({ 'aria-label': 'Note content', spellcheck: 'true' }),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) opts.onChange(u.state.doc.toString())

@@ -1,4 +1,4 @@
-import { EyeOff, FilePlus, Files, PanelLeft, Search, Settings } from 'lucide-react'
+import { EyeOff, FilePlus, Files, PanelLeft, PenTool, Search, Settings } from 'lucide-react'
 import { useNotes } from '@/store/notes'
 import { useUi } from '@/store/ui'
 import { ClickableIcon } from './ui'
@@ -12,6 +12,7 @@ export function Ribbon() {
   const toggleSidebar = useUi((s) => s.toggleSidebar)
   const showSidebarTab = useUi((s) => s.showSidebarTab)
   const setSettingsOpen = useUi((s) => s.setSettingsOpen)
+  const createDrawing = useNotes((s) => s.createDrawing)
 
   return (
     <nav
@@ -34,6 +35,14 @@ export function Ribbon() {
           onClick={() => showSidebarTab('search')}
         />
         <ClickableIcon icon={FilePlus} label="New note" onClick={() => createNote()} />
+        <ClickableIcon
+          icon={PenTool}
+          label="New drawing"
+          onClick={() => {
+            performance.mark('markab:whiteboard-open')
+            createDrawing()
+          }}
+        />
       </div>
       <div className="flex flex-col items-center gap-1">
         <ClickableIcon icon={EyeOff} label="Hide notes (⌘⇧H)" onClick={() => setHidden(true)} />
