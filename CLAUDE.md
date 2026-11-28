@@ -78,6 +78,35 @@ A chevron widget sits in the left margin of headings and of list items that have
 - A new note autofocuses the title input. Don't add Tiptap `autofocus`: it is delayed and steals focus.
 - `⌘⇧H` (privacy) is caught in the capture phase in [PrivacyOverlay.tsx](src/components/PrivacyOverlay.tsx), so it beats Highlight's own `Mod-Shift-h`.
 
+### Drawings (Excalidraw)
+
+- A note with `kind: 'drawing'` is an Excalidraw whiteboard. Its `frontmatter` + `content` are exactly the Obsidian Excalidraw plugin's `.excalidraw.md` file. [lib/drawing.ts](src/lib/drawing.ts) reads and writes that format (reimplemented: the plugin is AGPL, so never copy its code). It keeps the header, the hidden-or-not data part, the compression choice and unknown sections verbatim, and regenerates `## Text Elements`, `## Element Links` and `## Embedded Files` from the scene. An unchanged file round-trips byte for byte (unit-tested). It must not import Excalidraw: the store uses it, and it would drag Excalidraw into the startup bundle.
+- [Whiteboard.tsx](src/components/Whiteboard.tsx) is `React.lazy`-loaded from `App`, and embeds `import()` Excalidraw. So the ~1 MB Excalidraw chunk (`prod-*`, plus its lazy mermaid/katex/locale chunks) never loads with the new tab; the startup-bundle e2e test guards this. Never import `@excalidraw/excalidraw` statically outside `Whiteboard.tsx`.
+  - It saves only when an element version, the background or the grid changes, not on every `onChange` (which fires on pointer moves).
+  - Saves read the last `onChange` snapshot, not the imperative API: on unmount Excalidraw clears its scene before the final flush.
+  - A change from another tab is merged with Excalidraw's own `reconcileElements` (per element, higher version wins). Deleted elements are kept for a day so deletions propagate.
+  - Fields Excalidraw drops on load (the plugin's fork adds `rawText` and others) are carried over by `elementsForSave`.
+  - A drawing whose scene can't be parsed is not opened, so it can't be overwritten.
+- Images, as the plugin does it:
+  - `## Embedded Files` maps a file id to `[[vault path]]`, parsed into `ParsedDrawing.embedded`. An entry is kept while some element uses that id.
+  - Files listed there are left out of the JSON's `files`.
+  - `Whiteboard` loads them from the vault (`resolveAttachment` → data URL → `addFiles`).
+  - A pasted or dropped image is saved with the store's `saveAttachment` (Obsidian's name and attachment folder), then listed. Without a vault it stays as a data URL in the JSON, and the plugin moves such images into the vault itself.
+- Embeds:
+  - In Live Preview, `![[Board]]`, `![[Board.excalidraw|400]]` and so on render as an SVG (`DrawingEmbedWidget` in [editor-cm/widgets.ts](src/editor-cm/widgets.ts), behind the `drawingEmbeds` facet). The host is [drawingFiles.ts](src/components/drawingFiles.ts): `findDrawing`, and `renderDrawingSvg`, which uses `exportToSvg` with vault images. Clicking the embed opens the drawing.
+  - The widget re-renders when the drawing's `updatedAt` changes, but only when decorations rebuild (an edit or selection change in the note).
+  - The classic (Tiptap) editor doesn't render drawing embeds.
+- `openNoteByTitle` takes Obsidian link targets: `Folder/Note`, `Note.md` and `Board.excalidraw` all match by title, and a missing `*.excalidraw` target creates a drawing.
+- Links: an element whose link is `[[Note]]` opens that note (`onLinkOpen` → `openNoteByTitle`, via `wikiLinkTitle`). Other links keep Excalidraw's default.
+- Search looks at a drawing's text elements (`drawingSearchText`), not its compressed data.
+- Vault: a drawing is `Title.excalidraw.md` (`targetPath`; a drawing Obsidian saved as plain `Title.md` keeps that name). A file is a drawing when named `*.excalidraw.md` or when its frontmatter has `excalidraw-plugin` (`isDrawingFile`); its title drops `.excalidraw` (`titleFromPath`).
+  - Edited on both sides, a drawing is merged by `mergeDrawingFiles` instead of `merge3`, so it never becomes a conflict copy. It works per element: the higher version wins, and `NoteSyncState.base` tells an element deleted in Obsidian (Obsidian leaves no tombstone) from one added in Markab.
+  - The open `Whiteboard` applies the same base rule before `reconcileElements`, so it doesn't resurrect an element Obsidian deleted.
+  - `readConfig()` also reads the plugin's `data.json`. `createDrawing()` without a folder puts the drawing in the plugin's `folder` (default "Excalidraw", created if missing), but only when the vault has the plugin.
+- Offline fonts: `wxt.config.ts` copies Excalidraw's fonts into `/fonts/` (except Xiaolai, the 12 MB CJK font), and the `excalidrawOffline` Vite transform points Excalidraw's esm.sh fallback at the extension's own origin. Setting `window.EXCALIDRAW_ASSET_PATH` is not enough: Chrome still tries the CDN source, and each blocked URL logs a CSP error. The build fails loudly if an Excalidraw update moves that string.
+- The CSP adds `'wasm-unsafe-eval'` (Excalidraw subsets fonts with WebAssembly on export) and limits `font-src`/`connect-src` to the extension, `data:` and `blob:`.
+- e2e: [tests/e2e/whiteboard.spec.ts](tests/e2e/whiteboard.spec.ts). Click tools via `label:has([data-testid="toolbar-…"])`; keyboard shortcuts need the canvas focused first.
+
 ### Styling
 
 Tailwind 4 (`@import 'tailwindcss'` in [styles.css](src/styles.css)) plus hand-written ProseMirror rules scoped under `.mk-editor`. CSS variables on the editor root: `--mk-font-size`, `--mk-content-width`.

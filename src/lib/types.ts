@@ -7,6 +7,8 @@ export interface Note {
   updatedAt: number
   tags: string[]
   folderId: string | null
+  /** `drawing` = an Excalidraw whiteboard stored in the Obsidian plugin's `.excalidraw.md` format (see lib/drawing.ts). Absent = Markdown note. */
+  kind?: 'drawing'
   /** YAML frontmatter block exactly as found in the vault file (`---\n…\n---\n`), kept verbatim. */
   frontmatter?: string
   /** @deprecated v1 vault location; read once to migrate into `NoteSyncState`. */

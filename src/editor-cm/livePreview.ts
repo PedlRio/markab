@@ -10,6 +10,8 @@ import {
   calloutFamily,
   CheckboxWidget,
   CodeLanguageWidget,
+  DrawingEmbedWidget,
+  drawingEmbeds,
   EmbedImageWidget,
   HrWidget,
   ImageWidget,
@@ -184,6 +186,19 @@ function decorate(b: Builder, from: number, to: number) {
             const size = /\|(\d+)(?:x\d+)?$/.exec(inner)
             const name = inner.split('|')[0]!.trim()
             b.widget(from, node.to, Decoration.replace({ widget: new EmbedImageWidget(name, size ? Number(size[1]) : null) }))
+          }
+          return false
+        }
+
+        // `![[Board]]` / `![[Board.excalidraw|400]]`: a drawing, shown as a picture.
+        const drawingVersion = isEmbed ? (state.facet(drawingEmbeds)?.version(target) ?? null) : null
+        if (drawingVersion !== null) {
+          const from = node.from - 1
+          if (b.touches(from, node.to)) {
+            b.add(from, node.to, mark('cm-formatting cm-embed'))
+          } else {
+            const size = /\|(\d+)(?:x\d+)?$/.exec(inner)
+            b.widget(from, node.to, Decoration.replace({ widget: new DrawingEmbedWidget(target, size ? Number(size[1]) : null, drawingVersion) }))
           }
           return false
         }

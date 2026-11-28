@@ -205,3 +205,60 @@ export class EmbedImageWidget extends WidgetType {
     return 160
   }
 }
+
+/** Drawing embeds (`![[Board]]`, `![[Board.excalidraw|400]]`); provided by the editor host. */
+export interface DrawingEmbeds {
+  /** A stamp that changes whenever the named drawing does; null when the target names no drawing. */
+  version: (target: string) => number | null
+  render: (target: string) => Promise<SVGSVGElement | null>
+  open: (target: string) => void
+}
+export const drawingEmbeds = Facet.define<DrawingEmbeds, DrawingEmbeds | null>({
+  combine: (values) => values[0] ?? null,
+})
+
+/** A drawing shown inside a note as a picture, like the Obsidian plugin's embeds. Click to open it. */
+export class DrawingEmbedWidget extends WidgetType {
+  constructor(
+    readonly target: string,
+    readonly width: number | null,
+    readonly version: number,
+  ) {
+    super()
+  }
+  override eq(other: DrawingEmbedWidget) {
+    return other.target === this.target && other.width === this.width && other.version === this.version
+  }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement('span')
+    wrap.className = 'internal-embed mk-drawing-embed is-loading'
+    wrap.dataset.src = this.target
+    wrap.title = `Open ${this.target}`
+    wrap.textContent = 'Loading drawing…'
+    const host = view.state.facet(drawingEmbeds)
+    wrap.addEventListener('mousedown', (e) => e.preventDefault())
+    wrap.addEventListener('click', () => host?.open(this.target))
+    void (host?.render(this.target) ?? Promise.resolve(null)).then(
+      (svg) => {
+        wrap.classList.remove('is-loading')
+        if (!svg) {
+          wrap.classList.add('is-unresolved')
+          wrap.textContent = `⚠ ${this.target} couldn't be drawn`
+          return
+        }
+        svg.classList.add('mk-drawing-svg')
+        if (this.width) svg.style.width = `${this.width}px`
+        wrap.replaceChildren(svg)
+      },
+      () => {
+        wrap.classList.remove('is-loading')
+        wrap.classList.add('is-unresolved')
+        wrap.textContent = `⚠ ${this.target} couldn't be drawn`
+      },
+    )
+    return wrap
+  }
+  override get estimatedHeight() {
+    return 240
+  }
+}

@@ -53,6 +53,8 @@ export function sanitizeFolderName(name: string): string {
 export const joinPath = (...parts: string[]) => parts.filter(Boolean).join('/')
 export const dirOf = (path: string) => path.split('/').slice(0, -1).join('/')
 export const baseName = (path: string) => path.split('/').pop()!.replace(/\.md$/i, '')
+/** A note's title from its file: the name without `.md`, and without `.excalidraw` for drawings. */
+export const titleFromPath = (path: string) => baseName(path).replace(/\.excalidraw$/i, '')
 
 /** Vault directory of a Markab folder, e.g. `Projects/Markab`. */
 export function folderPath(folderId: string | null, folders: Folder[]): string {
@@ -164,8 +166,15 @@ export interface VaultFs {
   removeEmptyTree(path: string): Promise<void>
   readBlob(path: string): Promise<Blob>
   writeBlob(path: string, data: Blob): Promise<void>
-  /** Obsidian's own settings that Markab follows (from `.obsidian/app.json`). */
-  readConfig(): Promise<{ attachmentFolderPath?: string }>
+  /** Obsidian's own settings that Markab follows (from `.obsidian/app.json` and the Excalidraw plugin's settings). */
+  readConfig(): Promise<VaultConfig>
+}
+
+export interface VaultConfig {
+  /** Obsidian's "Default location for new attachments". */
+  attachmentFolderPath?: string
+  /** The Excalidraw plugin's folder for new drawings; absent when the plugin isn't installed. */
+  excalidrawFolder?: string
 }
 
 const isHidden = (name: string) => name.startsWith('.')
@@ -237,12 +246,22 @@ export function createVaultFs(root: FileSystemDirectoryHandle): VaultFs {
       await writable.close()
     },
     async readConfig() {
-      try {
-        const handle = await (await root.getDirectoryHandle('.obsidian')).getFileHandle('app.json')
-        return JSON.parse(await (await handle.getFile()).text()) as { attachmentFolderPath?: string }
-      } catch {
-        return {}
+      const readJson = async (...path: string[]) => {
+        try {
+          let d = root
+          for (const name of path.slice(0, -1)) d = await d.getDirectoryHandle(name)
+          return JSON.parse(await (await (await d.getFileHandle(path.at(-1)!)).getFile()).text()) as Record<string, unknown>
+        } catch {
+          return null
+        }
       }
+      const app = await readJson('.obsidian', 'app.json')
+      const excalidraw = await readJson('.obsidian', 'plugins', 'obsidian-excalidraw-plugin', 'data.json')
+      const config: VaultConfig = {}
+      if (typeof app?.attachmentFolderPath === 'string') config.attachmentFolderPath = app.attachmentFolderPath
+      // The plugin's own default is "Excalidraw".
+      if (excalidraw) config.excalidrawFolder = typeof excalidraw.folder === 'string' ? excalidraw.folder : 'Excalidraw'
+      return config
     },
     async mkdir(path) {
       await dir(path, true)

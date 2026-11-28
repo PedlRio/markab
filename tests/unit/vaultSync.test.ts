@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { DRAWING_FRONTMATTER, emptyScene, parseDrawing, serializeDrawing, type DrawingElement } from '@/lib/drawing'
 import type { Folder, Note, NoteSyncState } from '@/lib/types'
 import { dirOf, type VaultFs } from '@/lib/vault'
 import { merge3, reconcile, type SyncInput, type SyncResult, writeNote } from '@/lib/vaultSync'
@@ -320,5 +321,93 @@ describe('stage 2 — reading the vault', () => {
     app.folders = [...app.folders, { id: 'new', name: 'Fresh', parentId: null, createdAt: 0 }]
     await app.sync()
     expect(vault.dirs.has('Fresh')).toBe(true)
+  })
+})
+
+describe('drawings (.excalidraw.md)', () => {
+  const el = (id: string, version: number, extra: Partial<DrawingElement> = {}): DrawingElement => ({
+    id,
+    type: 'rectangle',
+    version,
+    index: `a${id}`,
+    ...extra,
+  })
+  const body = (elements: DrawingElement[]) => serializeDrawing({ ...emptyScene(), elements })
+  const ids = (text: string | undefined) =>
+    parseDrawing(text!.slice(DRAWING_FRONTMATTER.length))!.scene.elements.filter((e) => !e.isDeleted).map((e) => e.id).sort()
+  const addDrawing = (title: string, elements: DrawingElement[], folderId: string | null = null) => {
+    const note = app.add(title, body(elements), folderId)
+    app.edit(note.id, { kind: 'drawing', frontmatter: DRAWING_FRONTMATTER })
+    return app.notes.get(note.id)!
+  }
+
+  it('writes drawings as "Title.excalidraw.md" with the plugin frontmatter', async () => {
+    addDrawing('Drawing 2026-11-27 10.00.00', [el('1', 1)])
+    await app.sync()
+    const text = vault.text('Drawing 2026-11-27 10.00.00.excalidraw.md')!
+    expect(text.startsWith(DRAWING_FRONTMATTER)).toBe(true)
+    expect(ids(text)).toEqual(['1'])
+    expect(vault.text('Drawing 2026-11-27 10.00.00.md')).toBeUndefined()
+  })
+
+  it('imports drawings made in Obsidian, by extension or by frontmatter, titled without ".excalidraw"', async () => {
+    vault.obsidianWrite('Excalidraw/Board.excalidraw.md', DRAWING_FRONTMATTER + body([el('1', 1)]))
+    vault.obsidianWrite('Sketch.md', DRAWING_FRONTMATTER + body([el('2', 1)])) // plugin with the .excalidraw extension turned off
+    vault.obsidianWrite('Plain.md', '# just text')
+    await app.sync()
+    expect(app.byTitle('Board')).toMatchObject({ kind: 'drawing', frontmatter: DRAWING_FRONTMATTER })
+    expect(app.byTitle('Sketch')?.kind).toBe('drawing')
+    expect(app.byTitle('Plain')?.kind).toBeUndefined()
+
+    // Edits keep each file's name and extension.
+    for (const title of ['Board', 'Sketch']) {
+      const n = app.byTitle(title)!
+      app.edit(n.id, { content: body([...parseDrawing(n.content)!.scene.elements, el('9', 1)]) })
+    }
+    await app.sync()
+    expect(ids(vault.text('Excalidraw/Board.excalidraw.md'))).toEqual(['1', '9'])
+    expect(ids(vault.text('Sketch.md'))).toEqual(['2', '9'])
+    expect([...vault.files.keys()].sort()).toEqual(['Excalidraw/Board.excalidraw.md', 'Plain.md', 'Sketch.md'])
+  })
+
+  it('renaming a drawing renames the file and keeps ".excalidraw.md"', async () => {
+    const d = addDrawing('Old', [el('1', 1)])
+    await app.sync()
+    app.edit(d.id, { title: 'New name' })
+    await app.sync()
+    expect([...vault.files.keys()]).toEqual(['New name.excalidraw.md'])
+  })
+
+  it('edited on both sides: merged element by element, never a conflict copy', async () => {
+    const d = addDrawing('Board', [el('a', 1), el('b', 1), el('c', 1)])
+    await app.sync()
+    // Obsidian: moves b, deletes c (without a tombstone), adds o.
+    vault.obsidianWrite('Board.excalidraw.md', DRAWING_FRONTMATTER + body([el('a', 1), el('b', 2), el('o', 1)]))
+    // Markab: edits a, adds m.
+    app.edit(d.id, { content: body([el('a', 2), el('b', 1), el('c', 1), el('m', 1)]) })
+    const result = await app.sync()
+    expect(result.stats).toMatchObject({ merged: 1, conflicts: 0 })
+    expect(app.notes.size).toBe(1)
+    const merged = parseDrawing(app.notes.get(d.id)!.content)!.scene.elements
+    expect(merged.map((e) => `${e.id}${e.version}`).sort()).toEqual(['a2', 'b2', 'm1', 'o1'])
+    expect(ids(vault.text('Board.excalidraw.md'))).toEqual(['a', 'b', 'm', 'o'])
+  })
+
+  it('both sides changed the same element: the higher version wins', async () => {
+    const d = addDrawing('Board', [el('a', 1)])
+    await app.sync()
+    vault.obsidianWrite('Board.excalidraw.md', DRAWING_FRONTMATTER + body([el('a', 5, { strokeColor: 'red' })]))
+    app.edit(d.id, { content: body([el('a', 3, { strokeColor: 'blue' })]) })
+    await app.sync()
+    expect(parseDrawing(app.notes.get(d.id)!.content)!.scene.elements[0]).toMatchObject({ version: 5, strokeColor: 'red' })
+  })
+
+  it('a deletion made in Markab (a tombstone) wins over the untouched element in Obsidian', async () => {
+    const d = addDrawing('Board', [el('a', 1), el('b', 1)])
+    await app.sync()
+    vault.obsidianWrite('Board.excalidraw.md', DRAWING_FRONTMATTER + body([el('a', 1), el('b', 1), el('o', 1)]))
+    app.edit(d.id, { content: body([el('a', 1), el('b', 2, { isDeleted: true })]) })
+    await app.sync()
+    expect(ids(vault.text('Board.excalidraw.md'))).toEqual(['a', 'o'])
   })
 })

@@ -1,4 +1,4 @@
-import { FileText, Plus, X } from 'lucide-react'
+import { FileText, PenTool, Plus, X } from 'lucide-react'
 import { useNotes } from '@/store/notes'
 
 /** Obsidian's tab strip. Markab keeps one tab (the open note); "+" starts a new note. */
@@ -14,7 +14,11 @@ export function TabBar() {
         aria-selected="true"
         className="relative -mb-px flex h-8 max-w-60 min-w-36 items-center gap-2 rounded-t-lg border border-b-0 border-(--divider-color) bg-(--tab-background-active) pl-3 pr-1.5 text-[13px] text-(--tab-text-color-active)"
       >
-        <FileText size={14} strokeWidth={1.75} className="shrink-0 text-(--text-faint)" />
+        {note?.kind === 'drawing' ? (
+          <PenTool size={14} strokeWidth={1.75} className="shrink-0 text-(--text-faint)" />
+        ) : (
+          <FileText size={14} strokeWidth={1.75} className="shrink-0 text-(--text-faint)" />
+        )}
         <span className="flex-1 truncate">{note ? note.title.trim() || 'Untitled' : 'New tab'}</span>
         {note && (
           <button

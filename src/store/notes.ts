@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { DRAWING_FRONTMATTER, drawingTitle, newDrawingBody } from '@/lib/drawing'
 import * as storage from '@/lib/storage'
 import type { Folder, Note } from '@/lib/types'
 import * as vault from '@/lib/vault'
@@ -23,6 +24,11 @@ interface NotesState {
 interface NotesActions {
   hydrate: (opts: { hideOnOpen: boolean }) => Promise<void>
   createNote: (folderId?: string | null) => void
+  /**
+   * A new Excalidraw drawing, named like the Obsidian plugin names them. Without a folder it
+   * goes where the plugin puts new drawings (its "Excalidraw" folder) when the vault has the plugin.
+   */
+  createDrawing: (folderId?: string | null, title?: string) => void
   deleteNote: (id: string) => void
   updateNote: (id: string, updates: Partial<Pick<Note, 'content' | 'title' | 'tags'>>) => void
   moveNote: (id: string, folderId: string | null) => void
@@ -86,6 +92,8 @@ export const useNotes = create<NotesStore>()((set, get) => {
   let lastScan = 0
   /** Vault paths of every non-Markdown file, refreshed on each scan. */
   let attachments: string[] = []
+  /** The Excalidraw plugin's folder for new drawings, from the last scan (null: plugin not installed). */
+  let drawingFolder: string | null = null
   let lastRelist = 0
   const blobUrls = new Map<string, Promise<string | null>>()
 
@@ -148,6 +156,7 @@ export const useNotes = create<NotesStore>()((set, get) => {
     const states = Object.fromEntries(Object.entries(result.states).filter(([id]) => !skipped.has(id)))
 
     attachments = result.attachments
+    drawingFolder = (await vfs.readConfig()).excalidrawFolder?.replace(/^\/+|\/+$/g, '') ?? null
     if (upserts.length) await storage.saveNotes(upserts)
     for (const id of removed) await storage.deleteNote(id)
     await storage.saveFolders(result.folders)
@@ -302,6 +311,35 @@ export const useNotes = create<NotesStore>()((set, get) => {
       void storage.saveNote(note)
     },
 
+    createDrawing: (folderId, title) => {
+      if (folderId === undefined) {
+        folderId = null
+        if (drawingFolder && get().vaultStatus === 'connected') {
+          // Find the plugin's folder by path, creating the missing parts like the plugin would.
+          for (const name of drawingFolder.split('/').filter(Boolean)) {
+            const parentId: string | null = folderId
+            folderId =
+              get().folders.find((f) => f.parentId === parentId && f.name === name)?.id ?? get().createFolder(name, parentId)
+          }
+        }
+      }
+      const now = Date.now()
+      const note: Note = {
+        id: crypto.randomUUID(),
+        title: title ?? drawingTitle(new Date(now)),
+        content: newDrawingBody(),
+        frontmatter: DRAWING_FRONTMATTER,
+        kind: 'drawing',
+        createdAt: now,
+        updatedAt: now,
+        tags: [],
+        folderId,
+      }
+      set((s) => ({ notes: [note, ...s.notes], activeNoteId: note.id, isHidden: false }))
+      rememberActive(note.id)
+      void storage.saveNote(note)
+    },
+
     deleteNote: (id) => {
       const target = get().notes.find((n) => n.id === id)
       if (!target) return
@@ -339,10 +377,17 @@ export const useNotes = create<NotesStore>()((set, get) => {
       rememberActive(id)
     },
 
-    openNoteByTitle: (title) => {
-      const wanted = title.trim().toLowerCase()
-      const found = get().notes.find((n) => (n.title.trim() || 'Untitled').toLowerCase() === wanted)
+    openNoteByTitle: (link) => {
+      // Links name files the Obsidian way: `Folder/Note`, `Note.md`, `Board.excalidraw`.
+      const name = link.trim().split('/').pop()!
+      const isDrawingLink = /\.excalidraw(\.md)?$/i.test(name)
+      const title = name.replace(/\.md$/i, '').replace(/\.excalidraw$/i, '')
+      const wanted = title.toLowerCase()
+      const matches = get().notes.filter((n) => (n.title.trim() || 'Untitled').toLowerCase() === wanted)
+      const found = matches.find((n) => (n.kind === 'drawing') === isDrawingLink) ?? matches[0]
       if (found) return get().setActiveNote(found.id)
+      const folderId = get().notes.find((n) => n.id === get().activeNoteId)?.folderId ?? null
+      if (isDrawingLink) return get().createDrawing(folderId, title)
       const now = Date.now()
       const note: Note = {
         id: crypto.randomUUID(),
@@ -351,7 +396,7 @@ export const useNotes = create<NotesStore>()((set, get) => {
         createdAt: now,
         updatedAt: now,
         tags: [],
-        folderId: get().notes.find((n) => n.id === get().activeNoteId)?.folderId ?? null,
+        folderId,
       }
       set((s) => ({ notes: [note, ...s.notes], activeNoteId: note.id }))
       rememberActive(note.id)

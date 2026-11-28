@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, BookOpen, ChevronsDownUp, ChevronsUpDown, Code, 
 import type { Note } from '@/lib/types'
 import { useNotes } from '@/store/notes'
 import { useUi } from '@/store/ui'
-import { ClickableIcon, useMenu } from './ui'
+import { ClickableIcon, useMenu, type MenuEntry } from './ui'
 
 /**
  * Obsidian's view header: back/forward, the note's breadcrumb, and view actions
@@ -16,10 +16,11 @@ export function ViewHeader({
   onUnfoldAll,
 }: {
   note: Note
-  livePreview: boolean
-  onToggleMode: () => void
-  onFoldAll: () => void
-  onUnfoldAll: () => void
+  /** Markdown notes only; a drawing's header has no mode toggle or folding. */
+  livePreview?: boolean
+  onToggleMode?: () => void
+  onFoldAll?: () => void
+  onUnfoldAll?: () => void
 }) {
   const folders = useNotes((s) => s.folders)
   const deleteNote = useNotes((s) => s.deleteNote)
@@ -55,23 +56,29 @@ export function ViewHeader({
         ))}
         <span className="truncate text-(--text-normal)">{note.title.trim() || 'Untitled'}</span>
       </div>
-      <ClickableIcon
-        icon={livePreview ? BookOpen : Code}
-        label={livePreview ? 'Live Preview — click for Source mode' : 'Source mode — click for Live Preview'}
-        size={16}
-        onClick={onToggleMode}
-      />
+      {onToggleMode && (
+        <ClickableIcon
+          icon={livePreview ? BookOpen : Code}
+          label={livePreview ? 'Live Preview — click for Source mode' : 'Source mode — click for Live Preview'}
+          size={16}
+          onClick={onToggleMode}
+        />
+      )}
       <ClickableIcon
         icon={MoreHorizontal}
         label="More options"
         size={16}
         onClick={(e) =>
           menu.open(e, [
-            { label: livePreview ? 'Source mode' : 'Live Preview', icon: livePreview ? Code : BookOpen, onSelect: onToggleMode },
-            'separator',
-            { label: 'Fold all headings and lists', icon: ChevronsDownUp, onSelect: onFoldAll },
-            { label: 'Unfold all headings and lists', icon: ChevronsUpDown, onSelect: onUnfoldAll },
-            'separator',
+            ...(onToggleMode && onFoldAll && onUnfoldAll
+              ? ([
+                  { label: livePreview ? 'Source mode' : 'Live Preview', icon: livePreview ? Code : BookOpen, onSelect: onToggleMode },
+                  'separator',
+                  { label: 'Fold all headings and lists', icon: ChevronsDownUp, onSelect: onFoldAll },
+                  { label: 'Unfold all headings and lists', icon: ChevronsUpDown, onSelect: onUnfoldAll },
+                  'separator',
+                ] satisfies MenuEntry[])
+              : []),
             {
               label: 'Delete file',
               icon: Trash2,

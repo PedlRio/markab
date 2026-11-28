@@ -1,7 +1,7 @@
 import { diff3Merge } from 'node-diff3'
+import { isDrawingFile, mergeDrawingFiles } from './drawing'
 import type { Folder, Note, NoteSyncState } from './types'
 import {
-  baseName,
   dirOf,
   folderPath,
   joinPath,
@@ -10,6 +10,7 @@ import {
   sanitizeName,
   serializeNote,
   stripLegacyFrontmatter,
+  titleFromPath,
   type VaultFs,
 } from './vault'
 
@@ -25,6 +26,7 @@ import {
  *   - notes edited on both sides         → merged line by line when the edits don't overlap;
  *                                          otherwise vault wins and Markab's version is kept as a copy
  *   - notes new or edited in Markab      → returned in `toWrite`, written by `writeNote()`
+ *   - drawings (`*.excalidraw.md`)       → same, but merged element by element, so never a conflict copy
  *
  * Nothing here touches browser storage; the caller persists the result.
  */
@@ -150,6 +152,8 @@ export async function reconcile(fs: VaultFs, input: SyncInput, now = Date.now())
     const updated: Note = { ...note, content: body, updatedAt: now }
     if (frontmatter) updated.frontmatter = frontmatter
     else delete updated.frontmatter
+    if (isDrawingFile(path, frontmatter)) updated.kind = 'drawing'
+    else delete updated.kind
     delete updated.syncedFilename
     delete updated.syncedFolderPath
     notes.set(note.id, updated)
@@ -181,7 +185,13 @@ export async function reconcile(fs: VaultFs, input: SyncInput, now = Date.now())
         continue
       }
       if (dirty) {
-        const merged = state.base === undefined ? null : merge3(state.base, serializeNote(note), text)
+        const local = serializeNote(note)
+        const merged =
+          note.kind === 'drawing'
+            ? mergeDrawingFiles(state.base, local, text)
+            : state.base === undefined
+              ? null
+              : merge3(state.base, local, text)
         if (merged !== null) {
           // Both sides' edits fit together: keep the merge and write it back to the vault.
           takeVaultVersion(note, state.path, merged, file.lastModified)
@@ -209,7 +219,7 @@ export async function reconcile(fs: VaultFs, input: SyncInput, now = Date.now())
       unmapped.delete(movedTo)
       const moved: Note = {
         ...note,
-        title: baseName(movedTo),
+        title: titleFromPath(movedTo),
         folderId: folderIdFor(dirOf(movedTo)),
         updatedAt: now,
       }
@@ -236,7 +246,7 @@ export async function reconcile(fs: VaultFs, input: SyncInput, now = Date.now())
   for (const file of unmapped.values()) {
     const text = await textOf(file.path)
     const { frontmatter, body } = parseNoteFile(text)
-    const title = baseName(file.path)
+    const title = titleFromPath(file.path)
     const folderId = folderIdFor(dirOf(file.path))
 
     // Same note Markab already has: a v1 file (frontmatter id) or an identical unsynced note.
@@ -271,6 +281,7 @@ export async function reconcile(fs: VaultFs, input: SyncInput, now = Date.now())
       tags: [],
       folderId,
       ...(frontmatter ? { frontmatter } : {}),
+      ...(isDrawingFile(file.path, frontmatter) ? { kind: 'drawing' as const } : {}),
     }
     notes.set(note.id, note)
     upserts.set(note.id, note)
@@ -317,7 +328,10 @@ export async function reconcile(fs: VaultFs, input: SyncInput, now = Date.now())
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** `Dir/Title.md`, or `Dir/Title 1.md`… when another file already has that name (Obsidian's rule). */
+/**
+ * `Dir/Title.md` (`Dir/Title.excalidraw.md` for a drawing), or `Dir/Title 1.md`… when another
+ * file already has that name (Obsidian's rule).
+ */
 async function targetPath(
   fs: VaultFs,
   note: Note,
@@ -330,11 +344,12 @@ async function targetPath(
   // Keep the file's current name while the title still maps to it: a numbered name we
   // chose ("Title 1.md") or a name made in Obsidian with characters Markab wouldn't use.
   if (current && dirOf(current) === dir) {
-    const name = baseName(current)
+    const name = titleFromPath(current)
     if (sanitizeName(name) === base || new RegExp(`^${escapeRe(base)}( \\d+)?$`).test(name)) return current
   }
   for (let i = 0; ; i++) {
-    const path = joinPath(dir, `${base}${i ? ` ${i}` : ''}.md`)
+    const ext = note.kind === 'drawing' ? '.excalidraw.md' : '.md'
+    const path = joinPath(dir, `${base}${i ? ` ${i}` : ''}${ext}`)
     if (path === current) return path
     if (taken.has(path)) continue
     if ((await fs.stat(path)) === null) return path

@@ -5,6 +5,7 @@ import { foldAllHeadings, restoreFolds, unfoldEverything } from '@/editor-cm/fol
 import { buildCmExtensions, livePreviewOn, previewMode, sourceModeOn } from '@/editor-cm/setup'
 import type { Note } from '@/lib/types'
 import { useNotes } from '@/store/notes'
+import { findDrawing, renderDrawingSvg } from './drawingFiles'
 import { ViewHeader } from './ViewHeader'
 import { useDebouncedSave } from './useDebouncedSave'
 
@@ -54,6 +55,14 @@ export function LivePreviewEditor({ note }: { note: Note }) {
           attachments: {
             save: (file) => useNotes.getState().saveAttachment(file, note.id),
             resolve: (name) => useNotes.getState().resolveAttachment(name),
+          },
+          drawings: {
+            version: (target) => findDrawing(target)?.updatedAt ?? null,
+            render: (target) => {
+              const drawing = findDrawing(target)
+              return drawing ? renderDrawingSvg(drawing) : Promise.resolve(null)
+            },
+            open: (target) => useNotes.getState().openNoteByTitle(target),
           },
         }),
       }),
